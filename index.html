@@ -100,6 +100,10 @@
   .fp-status.live{color:#F0C7B9}
   .fp-note{font-family:var(--mono);font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:#6C6055}
   .player-bottom{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:9px 11px;border-top:1px solid #2B2622;background:#191512}
+  .source-controls{display:flex;align-items:center;gap:7px;flex-wrap:wrap;flex-basis:100%}
+  .source-controls[hidden]{display:none}
+  .embed-hosts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .embed-hosts .chip-src{text-transform:none}
   .src-label{font-family:var(--mono);font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:#8C8074}
   .chip-src{font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;border:1px solid #3A322C;border-radius:100px;padding:5px 9px;min-height:28px;color:#CFC4B6;display:inline-flex;align-items:center;gap:5px;transition:border-color .15s,color .15s,background .15s}
   .chip-src:hover{border-color:#7A6A5C;color:var(--cream)}
@@ -279,11 +283,18 @@
             </div>
           </div>
           <div class="player-bottom">
-            <span class="src-label" id="srcLabel" hidden="">Source</span>
-            <div id="sources" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+            <div class="embed-hosts" id="embedHosts" role="group" aria-labelledby="embedHostLabel">
+              <span class="src-label" id="embedHostLabel">Embed host</span>
+              <button class="chip-src" type="button" data-embed-origin="https://strmfree.st" aria-pressed="true">strmfree.st</button>
+              <button class="chip-src" type="button" data-embed-origin="https://strmfree.pk" aria-pressed="false">strmfree.pk</button>
+            </div>
             <div class="pb-right">
               <button class="icon-btn" id="copyBtn" aria-disabled="true">Copy embed</button>
               <a class="icon-btn" id="openBtn" href="#" target="_blank" rel="noopener" aria-disabled="true">New tab</a>
+            </div>
+            <div class="source-controls" id="sourceControls" role="group" aria-labelledby="srcLabel" hidden>
+              <span class="src-label" id="srcLabel">Source</span>
+              <div id="sources" style="display:flex;gap:6px;flex-wrap:wrap"></div>
             </div>
           </div>
         </div>
@@ -345,7 +356,7 @@
           <div class="step">
             <div class="n">03</div>
             <h3>Take it with you</h3>
-            <p>Stuttering? Change source in the bar below the player. Want it on your own page? Copy the embed.</p>
+            <p>Switch embed hosts or change source below the player. Use Copy embed to share the selected stream on your own page.</p>
           </div>
         </div>
       </section>
@@ -360,7 +371,8 @@
           <a href="#board">Board</a>
           <a href="#install">Install</a>
           <a href="https://www.thesportsdb.com" target="_blank" rel="noopener">Fixtures</a>
-          <a href="https://streamfree.top" target="_blank" rel="noopener">Streams</a>
+          <a href="https://strmfree.st/" target="_blank" rel="noopener">strmfree.st</a>
+          <a href="https://strmfree.pk/" target="_blank" rel="noopener">strmfree.pk</a>
         </div>
       </div>
       <p class="foot-note">Scores refresh about once a minute while the board is open. Stream availability can change when a game ends.</p>
@@ -401,11 +413,11 @@
     {id:"2475604",d:"2026-12-27",sport:"American Football",lg:"NFL",h:"New York Jets",a:"New England Patriots",ts:"2026-12-27T18:00:00",st:"NS",v:"MetLife Stadium"}
   ];
   const DB = "https://www.thesportsdb.com/api/v1/json/123";
-  const SF = "https://streamfree.top/api/v1";
-  const STREAM_EMBED_ORIGIN = "https://strmfree.st";
+  const STREAM_ORIGINS = ["https://strmfree.st", "https://strmfree.pk"];
   const TTL = 60000;
   const $ = s => document.querySelector(s);
   const grid = $("#grid"), rail = $("#rail"), filters = $("#filters"), sourcesEl = $("#sources");
+  const embedHosts = $("#embedHosts"), openButton = $("#openBtn");
   const refreshButton = $("#refresh"), notice = $("#notice"), moreWrap = $("#moreWrap");
   const SPORTS = ["Soccer","Basketball","American Football","Ice Hockey","Motorsport","Tennis","Cricket","Baseball","Rugby"];
   const LIMIT = 14;
@@ -413,7 +425,7 @@
 
   const state = {
     fixtures: [], streams: [], extra: [], sport:"All", day:0, date:null, shown:LIMIT,
-    sel:null, sources:[], activeSrc:0, request:null, failed:[]
+    sel:null, sources:[], activeSrc:0, embedOrigin:STREAM_ORIGINS[0], request:null, failed:[]
   };
   const feedCache = new Map();
   const lastFailures = new Map();
@@ -453,6 +465,16 @@
     return record;
   }
 
+  async function getStreamFeed(key, path, field, signal){
+    const [primary, fallback] = STREAM_ORIGINS;
+    try {
+      return await getFeed(key, primary + "/api/v1" + path, field, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return getFeed(key, fallback + "/api/v1" + path, field, signal);
+    }
+  }
+
   function cachedFeed(key){
     if (feedCache.has(key)) return feedCache.get(key);
     try {
@@ -481,7 +503,7 @@
     const feeds = [
       {key:"fixtures:" + date, label:"fixtures", url:DB + "/eventsday.php?d=" + date, field:"events"},
       ...(state.day === 0 ? [{key:"live:" + date, label:"live scores", url:DB + "/livescore.php", field:"livescore"}] : []),
-      {key:"streams", label:"streams", url:SF + "/streams", field:"streams"}
+      {key:"streams", label:"streams", field:"streams"}
     ];
     const dateChanged = state.date !== date;
     const pending = feeds.filter(feed => {
@@ -508,7 +530,9 @@
     }
     try {
       const results = await Promise.allSettled(pending.map(feed =>
-        getFeed(feed.key, feed.url, feed.field, request.controller.signal)
+        feed.key === "streams"
+          ? getStreamFeed(feed.key, "/streams", feed.field, request.controller.signal)
+          : getFeed(feed.key, feed.url, feed.field, request.controller.signal)
       ));
       if (state.request !== request) return;
       const failed = [];
@@ -715,8 +739,9 @@
       if (!source?.url || source.live === false) continue;
       try {
         const url = new URL(source.url);
-        if (url.origin !== STREAM_EMBED_ORIGIN || !url.pathname.startsWith("/embed/") || url.username || url.password) continue;
-        if (!sources.has(url.href)) sources.set(url.href, {q:source.quality || "Alt", url:url.href});
+        if (!STREAM_ORIGINS.includes(url.origin) || !url.pathname.startsWith("/embed/") || url.username || url.password) continue;
+        const path = url.href.slice(url.origin.length);
+        if (!sources.has(path)) sources.set(path, {q:source.quality || "Alt", path});
       } catch {}
     }
     return [...sources.values()];
@@ -732,16 +757,16 @@
   }
 
   function setSources(sources){
-    const previous = state.sources[state.activeSrc]?.url;
+    const previous = state.sources[state.activeSrc]?.path;
     state.sources = sources;
-    state.activeSrc = Math.max(0, sources.findIndex(s => s.url === previous));
+    state.activeSrc = Math.max(0, sources.findIndex(s => s.path === previous));
     const hasSource = sources.length > 0;
     $("#copyBtn").setAttribute("aria-disabled", String(!hasSource));
-    $("#openBtn").setAttribute("aria-disabled", String(!hasSource));
+    openButton.setAttribute("aria-disabled", String(!hasSource));
     if (hasSource){
       showSource(state.activeSrc);
     } else {
-      $("#openBtn").removeAttribute("href");
+      openButton.removeAttribute("href");
       renderSources();
     }
   }
@@ -753,7 +778,7 @@
     setSources(buildSources(s, cached?.items));
     if (!loadAlternates || fresh) return;
     try {
-      const {items} = await getFeed(key, SF + "/sources/" + encodeURIComponent(s.k), "sources");
+      const {items} = await getStreamFeed(key, "/sources/" + encodeURIComponent(s.k), "sources");
       const current = state.sel?.kind === "fixture"
         ? state.fixtures.find(f => f.id === state.sel.id)?.stream
         : state.extra.find(stream => stream.k === state.sel?.id);
@@ -764,22 +789,23 @@
 
   function renderSources(){
     const on = state.sources.length > 0;
-    $("#srcLabel").hidden = !on;
+    $("#sourceControls").hidden = !on;
     sourcesEl.innerHTML = on ? state.sources.map((s,i) =>
       '<button class="chip-src" data-src="' + i + '" aria-pressed="' + (i===state.activeSrc) + '"><span class="q-dot" aria-hidden="true"></span>' + esc(s.q) + "</button>").join("") : "";
   }
   function showSource(i){
     const s = state.sources[i]; if (!s) return;
     state.activeSrc = i;
+    const url = state.embedOrigin + s.path;
     const title = $("#pName").textContent;
     const frame = $("#frame iframe");
     if (!frame){
-      $("#frame").innerHTML = '<iframe src="' + esc(s.url) + '" allow="fullscreen; picture-in-picture" allowfullscreen title="' + esc(title) + '"></iframe>';
+      $("#frame").innerHTML = '<iframe src="' + esc(url) + '" allow="fullscreen; picture-in-picture" allowfullscreen title="' + esc(title) + '"></iframe>';
     } else {
-      if (frame.getAttribute("src") !== s.url) frame.src = s.url;
+      if (frame.getAttribute("src") !== url) frame.src = url;
       frame.title = title;
     }
-    $("#openBtn").href = s.url; renderSources();
+    openButton.href = url; renderSources();
   }
 
   function syncSelection(){
@@ -835,10 +861,17 @@
     refresh();
   });
   moreWrap.addEventListener("click", e => { if (e.target.id === "moreBtn"){ state.shown += LIMIT; renderBoard(); mark(); } });
+  embedHosts.addEventListener("click", e => {
+    const button = e.target.closest("[data-embed-origin]");
+    if (!button || button.dataset.embedOrigin === state.embedOrigin) return;
+    state.embedOrigin = button.dataset.embedOrigin;
+    embedHosts.querySelectorAll("button").forEach(item => item.setAttribute("aria-pressed", String(item === button)));
+    showSource(state.activeSrc);
+  });
   sourcesEl.addEventListener("click", e => { const b = e.target.closest("[data-src]"); if (b) showSource(Number(b.dataset.src)); });
   $("#copyBtn").addEventListener("click", async function(){
-    const s = state.sources[state.activeSrc]; if (!s) return;
-    const code = '<iframe src="' + esc(s.url) + '" width="100%" height="480" allow="fullscreen; picture-in-picture" allowfullscreen frameborder="0"></iframe>';
+    if (!openButton.href) return;
+    const code = '<iframe src="' + esc(openButton.href) + '" width="100%" height="480" allow="fullscreen; picture-in-picture" allowfullscreen frameborder="0"></iframe>';
     try { await navigator.clipboard.writeText(code); }
     catch { const t = document.createElement("textarea"); t.value = code; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); }
     this.textContent = "Copied"; setTimeout(() => { this.textContent = "Copy embed"; }, 1500);
